@@ -156,6 +156,13 @@ const SoundRecorder = () => {
       setCurrentRecordingDuration(0);
     }
     
+    // Stop currently playing audio if any
+    if (currentAudioRef.current) {
+      currentAudioRef.current.pause();
+      currentAudioRef.current = null;
+      setPlayingId(null);
+    }
+    
     setSoundLevel(0);
     toast.info("Monitoring zatrzymany");
   };
