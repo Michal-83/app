@@ -198,10 +198,31 @@ const SoundRecorder = () => {
       
       const response = await axios.get(`${API}/recordings/${recordingId}`);
       const audioData = response.data.audio_data;
-      const audio = new Audio(`data:audio/webm;base64,${audioData}`);
       
-      audio.onended = () => setPlayingId(null);
-      audio.play();
+      // Convert base64 to blob and create object URL
+      const byteCharacters = atob(audioData);
+      const byteNumbers = new Array(byteCharacters.length);
+      for (let i = 0; i < byteCharacters.length; i++) {
+        byteNumbers[i] = byteCharacters.charCodeAt(i);
+      }
+      const byteArray = new Uint8Array(byteNumbers);
+      const blob = new Blob([byteArray], { type: 'audio/webm' });
+      const audioUrl = URL.createObjectURL(blob);
+      
+      const audio = new Audio(audioUrl);
+      
+      audio.onended = () => {
+        setPlayingId(null);
+        URL.revokeObjectURL(audioUrl);
+      };
+      
+      audio.onerror = () => {
+        toast.error("Błąd podczas odtwarzania nagrania");
+        setPlayingId(null);
+        URL.revokeObjectURL(audioUrl);
+      };
+      
+      await audio.play();
       currentAudioRef.current = audio;
       setPlayingId(recordingId);
     } catch (error) {
