@@ -33,6 +33,20 @@ const SoundRecorder = () => {
   useEffect(() => {
     fetchRecordings();
     fetchStats();
+    
+    // Cleanup on unmount
+    return () => {
+      if (currentAudioRef.current) {
+        currentAudioRef.current.pause();
+        currentAudioRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.stream) {
+        mediaRecorderRef.current.stream.getTracks().forEach(track => track.stop());
+      }
+      if (audioContextRef.current) {
+        audioContextRef.current.close();
+      }
+    };
   }, []);
 
   const fetchRecordings = async () => {
