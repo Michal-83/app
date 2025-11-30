@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -6,9 +6,10 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from typing import List, Optional
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
+import base64
 
 
 ROOT_DIR = Path(__file__).parent
@@ -27,44 +28,126 @@ api_router = APIRouter(prefix="/api")
 
 
 # Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+class Recording(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    duration: float  # duration in seconds
+    audio_data: str  # base64 encoded MP3 data
+    session_date: str  # YYYY-MM-DD format for grouping by night
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class RecordingCreate(BaseModel):
+    duration: float
+    audio_data: str
+    session_date: str
 
-# Add your routes to the router instead of directly to app
+class RecordingResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    
+    id: str
+    timestamp: datetime
+    duration: float
+    session_date: str
+
+class RecordingDetail(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    
+    id: str
+    timestamp: datetime
+    duration: float
+    audio_data: str
+    session_date: str
+
+class SessionStats(BaseModel):
+    session_date: str
+    recording_count: int
+    total_duration: float
+
+
+# Routes
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Sound Recorder API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
+@api_router.post("/recordings", response_model=RecordingResponse)
+async def create_recording(input: RecordingCreate):
+    recording = Recording(**input.model_dump())
     
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
+    doc = recording.model_dump()
     doc['timestamp'] = doc['timestamp'].isoformat()
     
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+    await db.recordings.insert_one(doc)
+    
+    # Return without audio_data to reduce response size
+    return RecordingResponse(
+        id=recording.id,
+        timestamp=recording.timestamp,
+        duration=recording.duration,
+        session_date=recording.session_date
+    )
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+@api_router.get("/recordings", response_model=List[RecordingResponse])
+async def get_recordings(session_date: Optional[str] = None):
+    query = {}
+    if session_date:
+        query['session_date'] = session_date
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    recordings = await db.recordings.find(query, {"_id": 0, "audio_data": 0}).sort("timestamp", -1).to_list(1000)
     
-    return status_checks
+    for rec in recordings:
+        if isinstance(rec['timestamp'], str):
+            rec['timestamp'] = datetime.fromisoformat(rec['timestamp'])
+    
+    return recordings
+
+@api_router.get("/recordings/{recording_id}", response_model=RecordingDetail)
+async def get_recording(recording_id: str):
+    recording = await db.recordings.find_one({"id": recording_id}, {"_id": 0})
+    
+    if not recording:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    
+    if isinstance(recording['timestamp'], str):
+        recording['timestamp'] = datetime.fromisoformat(recording['timestamp'])
+    
+    return recording
+
+@api_router.delete("/recordings/{recording_id}")
+async def delete_recording(recording_id: str):
+    result = await db.recordings.delete_one({"id": recording_id})
+    
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    
+    return {"message": "Recording deleted successfully"}
+
+@api_router.get("/stats", response_model=List[SessionStats])
+async def get_stats():
+    # Aggregate statistics by session_date
+    pipeline = [
+        {
+            "$group": {
+                "_id": "$session_date",
+                "recording_count": {"$sum": 1},
+                "total_duration": {"$sum": "$duration"}
+            }
+        },
+        {
+            "$sort": {"_id": -1}
+        },
+        {
+            "$project": {
+                "_id": 0,
+                "session_date": "$_id",
+                "recording_count": 1,
+                "total_duration": 1
+            }
+        }
+    ]
+    
+    stats = await db.recordings.aggregate(pipeline).to_list(100)
+    return stats
 
 # Include the router in the main app
 app.include_router(api_router)
